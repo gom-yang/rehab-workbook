@@ -24,6 +24,9 @@ const chosenVoice = settings => {
 const settingsKey = "rehab-workbook.settings.v2";
 const recordsKey = "rehab-workbook.records.v1";
 const progressKey = "rehab-workbook.progress.v1";
+const detailKey = "rehab-workbook.record-details.v1";
+const repetitionKey = "rehab-workbook.repetition-history.v1";
+const weekMs = 7 * 86400000;
 let session;
 let timer;
 let audioRun = 0;
@@ -78,11 +81,24 @@ function configuration() {
   } };
 }
 
-function prepareStage(row) {
+function prepareStage(row, selection) {
   const exercise = byId[row.id];
   const source = exercise.makeItems(row.level, row.count);
-  const count = exercise.kind === "review" ? Math.min(row.count, source.length) : source.length ? row.count : 0;
-  return { ...row, exercise, items: Array.from({ length: count }, (_, index) => source[index % source.length]) };
+  const count = exercise.kind === "review" || exercise.repetitionBank
+    ? Math.min(row.count, source.length) : source.length ? row.count : 0;
+  let items;
+  if (exercise.repetitionBank && selection?.used) {
+    const available = source.filter(item => !selection.used.has(item));
+    const recent = item => selection.history.get(item) > selection.cutoff;
+    const older = shuffled(available.filter(item => !recent(item)));
+    const newer = shuffled(available.filter(recent))
+      .sort((a, b) => selection.history.get(a) - selection.history.get(b));
+    items = [...older, ...newer].slice(0, count);
+    items.forEach(item => selection.used.add(item));
+  } else {
+    items = Array.from({ length: count }, (_, index) => source[index % source.length]);
+  }
+  return { ...row, exercise, items };
 }
 
 function totals(plan) {
@@ -215,7 +231,7 @@ function settings(focus) {
         `<optgroup label="${domain}">${exercises.filter(exercise => exercise.domain === domain)
           .map(exercise => `<option value="${exercise.id}">${exercise.title}</option>`).join("")}</optgroup>`).join("")}</select></label>
       ${button("add", "추가")}</div>
-      <small>준비된 문제보다 문제 수가 많으면 같은 문제가 다시 나와요.</small>
+      <small>따라 말하기는 중복 없이 출제해요. 문제는 준비된 수만큼 나올 수 있어요.</small>
     </fieldset><fieldset><legend>음성 및 진행</legend>
       <label>한국어 음성 <select name="voiceId"></select></label>
       <p id="voice-availability" class="muted"></p>
@@ -278,19 +294,59 @@ function savedProgress() {
 }
 
 function checkpoint() {
-  if (!session?.daily) return true;
+  if (!session) return true;
   if (session.since != null) {
     const now = Date.now();
-    session.elapsed += Math.max(0, now - session.since);
+    const duration = Math.max(0, now - session.since);
+    session.elapsed += duration;
+    const record = session.queue[session.stage]?.record;
+    if (!session.resting && record && record.duration != null) record.duration += duration;
     session.since = now;
   }
+  const detailed = writeStageRecord();
+  if (!session.daily) return detailed;
   const { since, queue, ...progress } = session;
   const saved = save(progressKey, {
     ...progress, queue: queue.map(({ exercise, ...stage }) => stage)
   });
   const warning = main.querySelector("#progress-warning");
-  if (warning) warning.textContent = saved ? "" : "진행 상황을 저장할 수 없어요.";
+  if (warning) warning.textContent = !saved ? "진행 상황을 저장할 수 없어요." : !detailed ? "상세 기록을 저장할 수 없어요." : "";
   return saved;
+}
+
+function writeStageRecord(finished = false) {
+  const stage = session.queue[session.stage];
+  if (!stage?.record) return true;
+  const { record, exercise, items, count, level } = stage;
+  const id = `${session.id}:${session.stage}`;
+  const attempts = session.attempts.filter(attempt => attempt.stage === session.stage);
+  const firstAnswers = new Map();
+  for (const attempt of attempts) {
+    if (!firstAnswers.has(attempt.item)) firstAnswers.set(attempt.item, attempt.correct);
+  }
+  const completed = session.completed.filter(item => item.stage === session.stage).length;
+  const entry = { ...record, id, exercise: exercise.title, level: exercise.levels[level], count,
+    assigned: items.length, completed, unit: exercise.kind === "sudoku" ? "판" : "문제",
+    daily: session.daily, updated: Date.now(), finished: finished ? Date.now() : null,
+    graded: firstAnswers.size, correct: [...firstAnswers.values()].filter(Boolean).length };
+  const details = load(detailKey, []);
+  return save(detailKey, [entry, ...details.filter(previous => previous?.id !== id)]);
+}
+
+function trackQuestion(exercise, item) {
+  const stage = session.queue[session.stage];
+  stage.record ??= {
+    started: stage.previousVersion ? null : Date.now(),
+    duration: stage.previousVersion ? null : 0,
+    hints: stage.previousVersion ? null : 0,
+    offersHints: false
+  };
+  stage.record.offersHints ||= ["open", "write-open", "listen", "write-listen"].includes(exercise.kind);
+  if (exercise.repetitionBank && !session.state.exposureSaved) {
+    const history = new Map(load(repetitionKey, []).filter(row => Array.isArray(row) && typeof row[0] === "string"));
+    history.set(item, Date.now());
+    session.state.exposureSaved = save(repetitionKey, [...history]);
+  }
 }
 
 function currentCompleted() {
@@ -323,16 +379,49 @@ function exitMarkup() {
     </dialog>`;
 }
 
-function records() {
+function records(period = "all") {
   const history = load(recordsKey, []).filter(entry =>
     entry && typeof entry.date === "number" && Number.isFinite(entry.date) &&
     new Date(entry.date).getTime() === entry.date && Number.isInteger(entry.count) && entry.count > 0
   );
+  const detailed = load(detailKey, []).filter(entry => entry && Number.isFinite(entry.updated));
+  const detailedIds = new Set(detailed.map(entry => entry.id));
+  const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
+  const time = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" });
+  const today = date.format(new Date());
+  const monday = new Date(`${today}T12:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const weekStart = monday.toISOString().slice(0, 10);
+  const first = { today, week: weekStart, month: today.slice(0, 7) + "-01", all: "" }[period] ?? today;
+  const groups = new Map();
+  const rows = [...detailed, ...history.filter(entry => !detailedIds.has(entry.id))]
+    .sort((a, b) => (b.updated ?? b.date) - (a.updated ?? a.date));
+  for (const entry of rows) {
+    const day = date.format(entry.finished ?? entry.updated ?? entry.date);
+    if (day < first) continue;
+    if (!groups.has(day)) groups.set(day, []);
+    const duration = entry.duration == null ? "미기록" : `${Math.floor(entry.duration / 60000)}분 ${Math.floor(entry.duration / 1000) % 60}초`;
+    groups.get(day).push(entry.exercise
+      ? `<details class="record-item"><summary>${escapeHtml(entry.exercise)} · ${entry.finished ? "완료" : entry.abandoned ? "중단" : "진행 중"}</summary>
+         <dl><dt>훈련 방식</dt><dd>${entry.daily ? "오늘의 훈련" : "개별 훈련"}</dd>
+         <dt>시작</dt><dd>${entry.started == null ? "미기록" : time.format(entry.started)}</dd>
+         <dt>완료</dt><dd>${entry.finished ? time.format(entry.finished) : "—"}</dd>
+         <dt>당시 난이도</dt><dd>${escapeHtml(entry.level)}</dd>
+         <dt>설정 수량</dt><dd>${entry.count}${entry.unit}</dd>
+         <dt>완료 수량</dt><dd>${entry.completed} / ${entry.assigned}${entry.unit}</dd>
+         <dt>훈련 시간</dt><dd>${duration}</dd>
+         ${entry.graded ? `<dt>첫 시도 정답률</dt><dd>${Math.round(entry.correct / entry.graded * 100)}% (${entry.correct}/${entry.graded})</dd>` : ""}
+         ${entry.offersHints ? `<dt>힌트 사용</dt><dd>${entry.hints == null ? "미기록" : entry.hints + "회"}</dd>` : ""}</dl></details>`
+      : `<p class="record-item">${time.format(entry.date)} · ${typeof entry.title === "string" && entry.title ? escapeHtml(entry.title) + " 완료" : `${entry.count}종 완료`} <small>기존 기록</small></p>`);
+  }
   show(`<section class="panel"><h1 tabindex="-1">훈련 기록</h1>
-    <p class="muted">훈련을 하나 마칠 때마다 이 브라우저에 기록합니다.</p>
-    ${history.length ? `<ul>${history.map(({ date, count, title }) => `<li>${new Date(date).toLocaleString("ko-KR")} · ${typeof title === "string" && title ? escapeHtml(title) + " 완료" : `${count}종 완료`}</li>`).join("")}</ul>
+    <label>조회 기간 <select id="record-period">${[["today","오늘"],["week","이번 주"],["month","이번 달"],["all","전체"]].map(([value, label]) =>
+      `<option value="${value}" ${value === period ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+    ${groups.size ? [...groups].map(([day, entries]) => `<section class="record-day"><h2>${day}</h2>${entries.join("")}</section>`).join("")
+      : "<p>이 기간의 훈련 기록이 없어요.</p>"}
+    ${rows.length ? `
     ${button("clear-records", "이 브라우저의 기록 지우기", true)}<p id="feedback" role="status"></p>`
-    : "<p>아직 완료한 훈련이 없어요.</p>"}</section>`);
+    : ""}</section>`);
 }
 
 function stopAudio() {
@@ -460,7 +549,9 @@ function currentItem() {
 function reviewReference() {
   const { exercise, level, items } = session.queue[session.stage];
   if (exercise.kind === "review") return items[session.item];
-  return { id: exercise.id, level, index: session.item % exercise.makeItems(level).length };
+  return { id: exercise.id, level, index: exercise.repetitionBank
+    ? exercise.repetitionBank[level].indexOf(items[session.item])
+    : session.item % exercise.makeItems(level).length };
 }
 
 function markReview(tag, toggle = false) {
@@ -627,6 +718,7 @@ function question() {
   const { id, level, index } = reviewReference();
   const tags = load(reviewKey, []).find(entry => entry?.id === id && entry.level === level && entry.index === index)?.tags ?? [];
   const state = session.state;
+  trackQuestion(exercise, item);
   let html;
   if (spoken) {
     html = `<p>음성을 듣고 따라 말해 보세요.</p><div class="prompt">${item}</div>
@@ -671,7 +763,7 @@ function question() {
   }
   const instruction = kind === "opposite" ? "" : `<div class="actions instruction-audio">${button("hear-instruction", "지시 듣기", true)}</div>
     ${html.includes('id="audio"') ? "" : '<p id="voice-hint" role="status"></p><p id="timer" role="timer"></p><button type="button" data-action="pause" hidden>일시정지</button>'}`;
-  show(`<section class="panel exercise-screen size-${session.textSize}${kind === "blank" ? " blank-screen" : ""}"><p class="muted progress-line">${exercise.domain} 훈련 · ${session.stage + 1} / ${session.queue.length}종</p>
+  show(`<section class="panel exercise-screen size-${session.textSize}${kind === "blank" ? " blank-screen" : ""}">${outlineMarkup()}<p class="muted progress-line">${exercise.domain} 훈련 · ${session.stage + 1} / ${session.queue.length}종</p>
     <h1 tabindex="-1">${exercise.title}</h1>
     <p class="progress-line">${stageExercise.kind === "sudoku" ? "판" : "문제"} ${session.item + 1} / ${items.length}</p>
     <div class="exercise-content">${html}</div>${instruction}<p id="feedback" role="status">${state.wrong ? "한 번 더 생각해 보세요." : ""}</p>
@@ -685,6 +777,46 @@ function question() {
     </div><p id="review-status" role="status"></p></details></section>`);
   if (state.answered) showAnswer(undefined, false);
   checkpoint();
+}
+
+function outlineMarkup() {
+  return session.daily ? `<div class="outline-toolbar">${button("open-outline", "☰ 훈련 목차", true)}</div>
+    <dialog id="training-outline" aria-labelledby="outline-title">
+      <h2 id="outline-title">오늘의 훈련 목차</h2>
+      <div id="outline-progress"></div>
+      <button type="button" class="forward-button" data-action="close-outline">계속 훈련하기 →</button>
+    </dialog>` : "";
+}
+
+function openOutline(control) {
+  const dialog = main.querySelector("#training-outline");
+  const toggle = main.querySelector('[data-action="pause"]');
+  const wasCounting = Boolean(timer);
+  const resumeSpeech = speech?.speaking && !speech.paused;
+  checkpoint();
+  session.since = null;
+  if (wasCounting) toggle.onclick();
+  if (resumeSpeech) speech.pause();
+  const total = session.queue.reduce((sum, stage) => sum + stage.items.length, 0);
+  const done = session.completed.length;
+  const completed = new Map();
+  for (const entry of session.completed) completed.set(entry.stage, (completed.get(entry.stage) ?? 0) + 1);
+  dialog.querySelector("#outline-progress").innerHTML = `<p>전체 ${done} / ${total} · ${Math.round(done / total * 100)}% 완료</p>
+    <progress max="${total}" value="${done}" aria-label="전체 훈련 진행률"></progress>
+    <ol class="outline-list">${session.queue.map(({ exercise, level, items }, index) => {
+      const current = index === session.stage;
+      const status = index < session.stage ? "완료" : current ? "진행 중" : "예정";
+      return `<li ${current ? 'aria-current="step"' : ""}><strong>${exercise.title} · ${status}</strong>
+        <span>${exercise.levels[level]} · ${completed.get(index) ?? 0} / ${items.length}${exercise.kind === "sudoku" ? "판" : "문제"} 완료</span></li>`;
+    }).join("")}</ol>`;
+  dialog.addEventListener("close", () => {
+    if (!dialog.isConnected) return;
+    session.since = document.hidden ? null : Date.now();
+    if (wasCounting && !toggle.hidden && !timer) toggle.onclick();
+    if (resumeSpeech && speech.paused) speech.resume();
+    control.focus();
+  }, { once: true });
+  dialog.showModal();
 }
 
 function answer(correct, choice) {
@@ -768,11 +900,13 @@ function next() {
     question();
     return;
   }
+  checkpoint();
+  const detailed = writeStageRecord(true);
   const { title } = session.queue[session.stage].exercise;
   const entry = { date: Date.now(), count: 1, title, id: `${session.id}:${session.stage}` };
   const history = load(recordsKey, []);
   const saved = history.some(item => item?.id === entry.id) || save(recordsKey, [entry, ...history]);
-  if (!saved) session.recordFailures += 1;
+  if (!saved || !detailed) session.recordFailures += 1;
   session.stage += 1;
   session.item = 0;
   if (session.stage < session.queue.length) {
@@ -791,7 +925,7 @@ function next() {
 
 function restScreen(saved = true) {
   session.resting = true;
-  show(`<section class="panel"><h1 tabindex="-1">잠깐 쉬어 가요</h1>
+  show(`<section class="panel">${outlineMarkup()}<h1 tabindex="-1">잠깐 쉬어 가요</h1>
     <p>다음 훈련은 ${currentExercise().title}입니다.</p>
     ${saved ? "" : '<p role="status">방금 마친 훈련을 기록에 저장할 수 없었어요.</p>'}
     <div id="timer" class="prompt" role="timer" aria-label="남은 휴식 시간"></div>
@@ -805,6 +939,7 @@ function restScreen(saved = true) {
 }
 
 function route() {
+  markIndividualInterrupted();
   checkpoint();
   stopTimer();
   stopAudio();
@@ -816,6 +951,7 @@ function route() {
     const active = page === "today" && savedProgress();
     if (active) {
       session = { ...active, since: document.hidden ? null : Date.now() };
+      if (!session.queue[session.stage].record && !session.resting) session.queue[session.stage].previousVersion = true;
       if (session.resting) restScreen();
       else question();
       return;
@@ -842,8 +978,15 @@ function route() {
   }
 }
 
+function markIndividualInterrupted() {
+  const record = session?.queue[session.stage]?.record;
+  if (record && !session.daily && !session.finished) record.abandoned = true;
+}
+
 function start(rows, voice, daily = false, textSize = configuration().textSize) {
-  const queue = rows.map(prepareStage).filter(stage => stage.items.length);
+  const selection = { history: new Map(load(repetitionKey, []).filter(Array.isArray)),
+    cutoff: Date.now() - weekMs, used: new Set() };
+  const queue = rows.map(row => prepareStage(row, selection)).filter(stage => stage.items.length);
   if (!queue.length) {
     show('<section class="panel"><h1 tabindex="-1">실행할 훈련이 없어요</h1><p>맞춤 목록에 훈련을 추가하거나 복습할 문제를 먼저 저장해 주세요.</p><a class="button" href="#home">홈으로</a></section>');
     return;
@@ -887,6 +1030,8 @@ main.addEventListener("click", event => {
   const control = event.target.closest("button[data-action]");
   if (!control) return;
   switch (control.dataset.action) {
+    case "open-outline": openOutline(control); break;
+    case "close-outline": main.querySelector("#training-outline").close(); break;
     case "preview-voice": previewVoice(); break;
     case "pause-training": leaveTraining(); break;
     case "keep-training": main.querySelector("#pause-training").close(); break;
@@ -899,7 +1044,10 @@ main.addEventListener("click", event => {
       const current = configuration();
       if (current.plan.map(prepareStage).some(stage => stage.items.length)) {
         try {
+          const active = savedProgress();
           localStorage.removeItem(progressKey);
+          if (active) save(detailKey, load(detailKey, []).map(entry =>
+            entry?.id?.startsWith(active.id + ":") && !entry.finished ? { ...entry, abandoned: true } : entry));
           location.hash = "today";
         } catch {
           control.textContent = "새로운 훈련을 시작할 수 없어요";
@@ -939,6 +1087,7 @@ main.addEventListener("click", event => {
       const example = document.querySelector("#example");
       example.hidden = false;
       session.state.revealExample = true;
+      countHint();
       markReview("hint");
       checkpoint();
       speak(currentItem()[1]);
@@ -949,6 +1098,7 @@ main.addEventListener("click", event => {
       prompt.textContent = currentItem()[0];
       prompt.hidden = false;
       session.state.revealPrompt = true;
+      countHint();
       markReview("hint");
       checkpoint();
       break;
@@ -967,10 +1117,22 @@ main.addEventListener("click", event => {
       break;
     case "clear-records":
       if (window.confirm("이 브라우저의 훈련 기록을 모두 지울까요?")) {
-        if (save(recordsKey, [])) records();
+        if (save(recordsKey, []) && save(detailKey, [])) records();
         else document.querySelector("#feedback").textContent = "기록을 지울 수 없었어요.";
       }
       break;
+  }
+});
+
+function countHint() {
+  const record = session.queue[session.stage].record;
+  if (record.hints != null) record.hints += 1;
+}
+
+main.addEventListener("change", event => {
+  if (event.target.id === "record-period") {
+    records(event.target.value);
+    main.querySelector("#record-period").focus();
   }
 });
 
@@ -1032,6 +1194,7 @@ main.addEventListener("submit", event => {
 
 window.addEventListener("hashchange", route);
 window.addEventListener("pagehide", () => {
+  markIndividualInterrupted();
   checkpoint();
   if (session) session.since = null;
   stopTimer();
@@ -1039,16 +1202,16 @@ window.addEventListener("pagehide", () => {
 });
 speech?.addEventListener("voiceschanged", refreshVoices);
 document.addEventListener("visibilitychange", () => {
-  if (!session?.daily || session.finished) return;
+  if (!session || session.finished) return;
   if (document.hidden) {
     checkpoint();
     session.since = null;
-  } else {
+  } else if (!main.querySelector("#training-outline[open]")) {
     session.since = Date.now();
   }
 });
 setInterval(() => {
-  if (session?.daily && !session.finished && session.since != null) checkpoint();
+  if (session && !session.finished && session.since != null) checkpoint();
 }, 10000);
 window.addEventListener("pageshow", event => {
   if (event.persisted) route();
