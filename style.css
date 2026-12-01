@@ -142,6 +142,9 @@ dialog::backdrop{background:#19292388}
 .outline-list li{border-radius:.65rem;padding:.65rem;margin-bottom:.4rem}
 .outline-list li[aria-current="step"]{background:var(--soft);outline:2px solid var(--green)}
 .outline-list li span{display:block}
+.outline-list li button{margin-top:.5rem;min-height:56px}
+#outline-confirm .actions{align-items:stretch}
+#outline-confirm .actions .secondary{min-height:56px}
 .record-day{margin-top:1.3rem}
 .record-day h2{margin-bottom:.4rem}
 .record-item{border-bottom:1px solid var(--line);padding:.25rem .5rem}

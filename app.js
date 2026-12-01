@@ -290,7 +290,25 @@ function savedProgress() {
     value.queue.length && value.queue.every(stage => byId[stage.id] && Array.isArray(stage.items) && stage.items.length) &&
     Number.isInteger(value.stage) && value.queue[value.stage]?.items[value.item] !== undefined &&
     Array.isArray(value.completed) && Array.isArray(value.attempts) && value.state);
-  return progress && { ...progress, queue: progress.queue.map(stage => ({ ...stage, exercise: byId[stage.id] })) };
+  if (!progress) return null;
+  const legacy = !Array.isArray(progress.visits);
+  return { ...progress, visits: progress.visits ?? [],
+    queue: progress.queue.map((stage, index) => ({ ...stage, exercise: byId[stage.id],
+      finished: stage.finished ?? (legacy && index < progress.stage) })) };
+}
+
+function captureStage() {
+  const stage = session.queue[session.stage];
+  if (!stage || stage.finished || (session.resting && !stage.record && !stage.progress)) return;
+  const { item, state, recall, answered, tiles, selectedTile, position } = session;
+  stage.progress = { item, state, recall, answered, tiles, selectedTile, position };
+}
+
+function selectStage(index) {
+  const progress = session.queue[index].progress;
+  Object.assign(session, { stage: index, item: 0, state: {}, recall: false, answered: false,
+    tiles: undefined, selectedTile: undefined, position: undefined, resting: false }, progress);
+  session.since = document.hidden ? null : Date.now();
 }
 
 function checkpoint() {
@@ -303,7 +321,8 @@ function checkpoint() {
     if (!session.resting && record && record.duration != null) record.duration += duration;
     session.since = now;
   }
-  const detailed = writeStageRecord();
+  captureStage();
+  const detailed = session.resting ? true : writeStageRecord();
   if (!session.daily) return detailed;
   const { since, queue, ...progress } = session;
   const saved = save(progressKey, {
@@ -316,7 +335,7 @@ function checkpoint() {
 
 function writeStageRecord(finished = false) {
   const stage = session.queue[session.stage];
-  if (!stage?.record) return true;
+  if (!stage?.record || (stage.finished && !finished)) return true;
   const { record, exercise, items, count, level } = stage;
   const id = `${session.id}:${session.stage}`;
   const attempts = session.attempts.filter(attempt => attempt.stage === session.stage);
@@ -325,11 +344,14 @@ function writeStageRecord(finished = false) {
     if (!firstAnswers.has(attempt.item)) firstAnswers.set(attempt.item, attempt.correct);
   }
   const completed = session.completed.filter(item => item.stage === session.stage).length;
+  const details = load(detailKey, []);
+  const existing = details.find(previous => previous?.id === id);
+  if (existing?.finished && !finished) return true;
+  const visits = session.visits.flatMap((visit, index) => visit.stage === session.stage ? [index + 1] : []);
   const entry = { ...record, id, exercise: exercise.title, level: exercise.levels[level], count,
     assigned: items.length, completed, unit: exercise.kind === "sudoku" ? "판" : "문제",
-    daily: session.daily, updated: Date.now(), finished: finished ? Date.now() : null,
+    daily: session.daily, visits, updated: Date.now(), finished: finished ? existing?.finished ?? Date.now() : null,
     graded: firstAnswers.size, correct: [...firstAnswers.values()].filter(Boolean).length };
-  const details = load(detailKey, []);
   return save(detailKey, [entry, ...details.filter(previous => previous?.id !== id)]);
 }
 
@@ -342,6 +364,9 @@ function trackQuestion(exercise, item) {
     offersHints: false
   };
   stage.record.offersHints ||= ["open", "write-open", "listen", "write-listen"].includes(exercise.kind);
+  if (session.visits.at(-1)?.stage !== session.stage) {
+    session.visits.push({ stage: session.stage, date: Date.now() });
+  }
   if (exercise.repetitionBank && !session.state.exposureSaved) {
     const history = new Map(load(repetitionKey, []).filter(row => Array.isArray(row) && typeof row[0] === "string"));
     history.set(item, Date.now());
@@ -404,6 +429,7 @@ function records(period = "all") {
     groups.get(day).push(entry.exercise
       ? `<details class="record-item"><summary>${escapeHtml(entry.exercise)} · ${entry.finished ? "완료" : entry.abandoned ? "중단" : "진행 중"}</summary>
          <dl><dt>훈련 방식</dt><dd>${entry.daily ? "오늘의 훈련" : "개별 훈련"}</dd>
+         ${entry.daily && entry.visits?.length ? `<dt>실제 수행 순번</dt><dd>${entry.visits.join(" → ")}</dd>` : ""}
          <dt>시작</dt><dd>${entry.started == null ? "미기록" : time.format(entry.started)}</dd>
          <dt>완료</dt><dd>${entry.finished ? time.format(entry.finished) : "—"}</dd>
          <dt>당시 난이도</dt><dd>${escapeHtml(entry.level)}</dd>
@@ -783,8 +809,17 @@ function outlineMarkup() {
   return session.daily ? `<div class="outline-toolbar">${button("open-outline", "☰ 훈련 목차", true)}</div>
     <dialog id="training-outline" aria-labelledby="outline-title">
       <h2 id="outline-title">오늘의 훈련 목차</h2>
-      <div id="outline-progress"></div>
-      <button type="button" class="forward-button" data-action="close-outline">계속 훈련하기 →</button>
+      <div id="outline-overview">
+        <div id="outline-progress"></div>
+        <button type="button" class="forward-button" data-action="close-outline">계속 훈련하기 →</button>
+      </div>
+      <section id="outline-confirm" hidden>
+        <p id="outline-destination" tabindex="-1"></p>
+        <p>지금까지의 진행 상황을 저장하고 이동할까요?</p>
+        <p id="outline-error" role="status"></p>
+        <div class="actions"><button type="button" class="forward-button" data-action="confirm-stage">저장하고 이동하기 →</button>
+        ${button("cancel-stage", "취소", true)}</div>
+      </section>
     </dialog>` : "";
 }
 
@@ -793,6 +828,8 @@ function openOutline(control) {
   const toggle = main.querySelector('[data-action="pause"]');
   const wasCounting = Boolean(timer);
   const resumeSpeech = speech?.speaking && !speech.paused;
+  dialog.querySelector("#outline-overview").hidden = false;
+  dialog.querySelector("#outline-confirm").hidden = true;
   checkpoint();
   session.since = null;
   if (wasCounting) toggle.onclick();
@@ -803,11 +840,13 @@ function openOutline(control) {
   for (const entry of session.completed) completed.set(entry.stage, (completed.get(entry.stage) ?? 0) + 1);
   dialog.querySelector("#outline-progress").innerHTML = `<p>전체 ${done} / ${total} · ${Math.round(done / total * 100)}% 완료</p>
     <progress max="${total}" value="${done}" aria-label="전체 훈련 진행률"></progress>
-    <ol class="outline-list">${session.queue.map(({ exercise, level, items }, index) => {
-      const current = index === session.stage;
-      const status = index < session.stage ? "완료" : current ? "진행 중" : "예정";
+    <ol class="outline-list">${session.queue.map(({ exercise, level, items, progress, record, finished }, index) => {
+      const current = index === session.stage && !session.resting;
+      const status = finished ? "완료" : current ? "진행 중" : progress || record ? "일시 중단" : "시작 전";
       return `<li ${current ? 'aria-current="step"' : ""}><strong>${exercise.title} · ${status}</strong>
-        <span>${exercise.levels[level]} · ${completed.get(index) ?? 0} / ${items.length}${exercise.kind === "sudoku" ? "판" : "문제"} 완료</span></li>`;
+        <span>${exercise.levels[level]} · ${completed.get(index) ?? 0} / ${items.length}${exercise.kind === "sudoku" ? "판" : "문제"} 완료</span>
+        ${!finished && !current ? `<button type="button" class="secondary" data-action="choose-stage" data-index="${index}"
+          aria-label="${escapeHtml(exercise.title)} 선택">${status === "일시 중단" ? "이어서 하기" : "선택하기"}</button>` : ""}</li>`;
     }).join("")}</ol>`;
   dialog.addEventListener("close", () => {
     if (!dialog.isConnected) return;
@@ -817,6 +856,33 @@ function openOutline(control) {
     control.focus();
   }, { once: true });
   dialog.showModal();
+}
+
+function confirmStageChoice(index) {
+  const stage = session.queue[index];
+  if (!stage || stage.finished) return;
+  const confirm = main.querySelector("#outline-confirm");
+  confirm.dataset.index = index;
+  main.querySelector("#outline-overview").hidden = true;
+  confirm.hidden = false;
+  main.querySelector("#outline-error").textContent = "";
+  const destination = main.querySelector("#outline-destination");
+  destination.textContent = stage.exercise.title + "으로 이동";
+  destination.focus();
+}
+
+function switchStage() {
+  const confirm = main.querySelector("#outline-confirm");
+  const index = Number(confirm.dataset.index);
+  if (!session.queue[index] || session.queue[index].finished) return;
+  if (!checkpoint()) {
+    main.querySelector("#outline-error").textContent = "저장하지 못했어요. 다시 시도하거나 취소해 주세요.";
+    return;
+  }
+  stopTimer();
+  stopAudio();
+  selectStage(index);
+  question();
 }
 
 function answer(correct, choice) {
@@ -889,6 +955,10 @@ function next() {
   stopAudio();
   stopTimer();
   completeProblem();
+  if (session.item + 1 === session.queue[session.stage].items.length) {
+    finishStage();
+    return;
+  }
   session.recall = false;
   session.answered = false;
   session.state = {};
@@ -896,10 +966,10 @@ function next() {
   delete session.selectedTile;
   delete session.position;
   session.item += 1;
-  if (session.item < session.queue[session.stage].items.length) {
-    question();
-    return;
-  }
+  question();
+}
+
+function finishStage() {
   checkpoint();
   const detailed = writeStageRecord(true);
   const { title } = session.queue[session.stage].exercise;
@@ -907,9 +977,11 @@ function next() {
   const history = load(recordsKey, []);
   const saved = history.some(item => item?.id === entry.id) || save(recordsKey, [entry, ...history]);
   if (!saved || !detailed) session.recordFailures += 1;
-  session.stage += 1;
-  session.item = 0;
-  if (session.stage < session.queue.length) {
+  session.queue[session.stage].finished = true;
+  const nextIndex = session.queue.findIndex((stage, index) => index > session.stage && !stage.finished);
+  const remaining = nextIndex < 0 ? session.queue.findIndex(stage => !stage.finished) : nextIndex;
+  if (remaining >= 0) {
+    selectStage(remaining);
     if (session.voice.rest) restScreen(saved);
     else question();
     return;
@@ -918,7 +990,7 @@ function next() {
   checkpoint();
   session.since = null;
   show(`<section class="panel"><h1 tabindex="-1">훈련을 마쳤어요!</h1>
-    <p>${session.stage}종 완료 · ${session.recordFailures ? `${session.recordFailures}개 훈련의 기록을 저장할 수 없었어요.` : "이 브라우저에 기록을 저장했어요."}</p>
+    <p>${session.queue.length}종 완료 · ${session.recordFailures ? `${session.recordFailures}개 훈련의 기록을 저장할 수 없었어요.` : "이 브라우저에 기록을 저장했어요."}</p>
     <div class="actions"><a class="button" href="#home">홈으로</a>
     <a class="button secondary" href="#records">훈련 기록</a></div></section>`);
 }
@@ -999,7 +1071,7 @@ function start(rows, voice, daily = false, textSize = configuration().textSize) 
   const started = Date.now();
   session = { version: 1, id: globalThis.crypto.randomUUID?.() ?? `${started}-${Math.random()}`, daily, started, elapsed: 0,
     since: document.hidden ? null : started, queue, voice, textSize, stage: 0, item: 0, state: {},
-    completed: [], attempts: [], recall: false, recordFailures: 0, finished: false };
+    completed: [], attempts: [], visits: [], recall: false, recordFailures: 0, finished: false };
   question();
 }
 
@@ -1032,6 +1104,15 @@ main.addEventListener("click", event => {
   switch (control.dataset.action) {
     case "open-outline": openOutline(control); break;
     case "close-outline": main.querySelector("#training-outline").close(); break;
+    case "choose-stage": confirmStageChoice(Number(control.dataset.index)); break;
+    case "confirm-stage": switchStage(); break;
+    case "cancel-stage": {
+      const confirm = main.querySelector("#outline-confirm");
+      confirm.hidden = true;
+      main.querySelector("#outline-overview").hidden = false;
+      main.querySelector(`[data-action="choose-stage"][data-index="${Number(confirm.dataset.index)}"]`)?.focus();
+      break;
+    }
     case "preview-voice": previewVoice(); break;
     case "pause-training": leaveTraining(); break;
     case "keep-training": main.querySelector("#pause-training").close(); break;
