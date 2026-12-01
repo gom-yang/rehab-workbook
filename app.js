@@ -75,9 +75,10 @@ function configuration() {
 function prepareStage(row, selection) {
   const exercise = byId[row.id];
   const source = exercise.makeItems(row.level, row.count);
-  const count = exercise.kind === "review" || exercise.repetitionBank
+  const count = exercise.kind === "review" || exercise.repetitionBank || exercise.variedBank
     ? Math.min(row.count, source.length) : source.length ? row.count : 0;
   let items;
+  let sourceIndices;
   if (exercise.repetitionBank && selection?.used) {
     const available = source.filter(item => !selection.used.has(item));
     const recent = item => selection.history.get(item) > selection.cutoff;
@@ -86,10 +87,13 @@ function prepareStage(row, selection) {
       .sort((a, b) => selection.history.get(a) - selection.history.get(b));
     items = [...older, ...newer].slice(0, count);
     items.forEach(item => selection.used.add(item));
+  } else if (exercise.variedBank && selection?.used) {
+    sourceIndices = shuffled(source.map((_, index) => index)).slice(0, count);
+    items = sourceIndices.map(index => source[index]);
   } else {
     items = Array.from({ length: count }, (_, index) => source[index % source.length]);
   }
-  return { ...row, exercise, items };
+  return { ...row, exercise, items, ...(sourceIndices ? { sourceIndices } : {}) };
 }
 
 function totals(plan) {
@@ -542,20 +546,20 @@ function currentItem() {
 }
 
 function reviewReference() {
-  const { exercise, level, items } = session.queue[session.stage];
+  const { exercise, level, items, sourceIndices } = session.queue[session.stage];
   if (exercise.kind === "review") return items[session.item];
   return { id: exercise.id, level, index: exercise.repetitionBank
     ? exercise.repetitionBank[level].indexOf(items[session.item])
-    : session.item % exercise.makeItems(level).length };
+    : sourceIndices?.[session.item] ?? (exercise.variedBank ? 0 : session.item % exercise.makeItems(level).length) };
 }
 
 function markReview(tag, toggle = false) {
   const { id, level, index } = reviewReference();
   const list = load(reviewKey, []).filter(entry => entry && Array.isArray(entry.tags));
   const item = currentItem();
-  const variable = id.startsWith("arithmetic-");
+  const variable = id.startsWith("arithmetic-") || byId[id].variedBank;
   const previous = list.find(entry => entry.id === id && entry.level === level && entry.index === index &&
-    (!variable || JSON.stringify(entry.question) === JSON.stringify(item)));
+    (!variable || (byId[id].variedBank && !entry.question) || JSON.stringify(entry.question) === JSON.stringify(item)));
   const tags = new Set(previous?.tags);
   if (toggle && tags.has(tag)) tags.delete(tag);
   else tags.add(tag);

@@ -406,3 +406,276 @@ for (const exercise of exercises) {
     [...new Set([...original(level), ...line.split("|")])]);
   exercise.makeItems = level => exercise.repetitionBank[level];
 }
+
+// Expanded banks keep the original item first so old review references still work.
+const everydayObjects = [
+  ["사과","🍎"],["바나나","🍌"],["포도","🍇"],["배","🍐"],["딸기","🍓"],["수박","🍉"],
+  ["당근","🥕"],["오이","🥒"],["감자","🥔"],["양파","🧅"],["토마토","🍅"],["옥수수","🌽"],
+  ["빵","🍞"],["우유","🥛"],["달걀","🥚"],["커피","☕"],["우산","☂️"],["안경","👓"],
+  ["모자","🧢"],["장갑","🧤"],["신발","👟"],["양말","🧦"],["시계","⌚"],["전화","☎️"],
+  ["열쇠","🔑"],["연필","✏️"],["책","📕"],["가위","✂️"],["버스","🚌"],["기차","🚆"]
+];
+const everydayActions = [
+  ["물을 마셔요","🥤","물 마시기"],["신문을 읽어요","📰","신문 읽기"],["전화를 받아요","☎️","전화 받기"],
+  ["사진을 찍어요","📷","사진 찍기"],["장바구니를 들어요","🛒","장바구니 들기"],["책을 읽어요","📖","책 읽기"],
+  ["손을 씻어요","🧼","손 씻기"],["이를 닦아요","🪥","이 닦기"],["머리를 빗어요","💇","머리 빗기"],
+  ["차를 마셔요","🍵","차 마시기"],["밥을 먹어요","🍚","밥 먹기"],["우산을 써요","☂️","우산 쓰기"],
+  ["신발을 신어요","👟","신발 신기"],["장갑을 껴요","🧤","장갑 끼기"],["안경을 써요","👓","안경 쓰기"],
+  ["모자를 써요","🧢","모자 쓰기"],["버스를 타요","🚌","버스 타기"],["기차를 타요","🚆","기차 타기"],
+  ["자전거를 타요","🚲","자전거 타기"],["길을 걸어요","🚶","걷기"],["정류장에서 기다려요","🚏","버스 기다리기"],
+  ["편지를 써요","✉️","편지 쓰기"],["노래를 불러요","🎤","노래 부르기"],["텔레비전을 봐요","📺","텔레비전 보기"],
+  ["시계를 봐요","⌚","시간 확인하기"],["가위로 종이를 잘라요","✂️","종이 자르기"],["꽃에 물을 줘요","🪴","화분에 물 주기"],
+  ["빨래를 해요","🧺","빨래하기"],["바닥을 쓸어요","🧹","바닥 쓸기"],["침대에 누워요","🛏️","침대에 눕기"]
+];
+const conversationPractice = {
+  greeting: [["이웃을 만났을 때","안녕하세요."],["친구와 헤어질 때","다음에 또 봐요."],["처음 만난 사람에게","만나서 반갑습니다."],["오랜 친구를 만났을 때","오랜만이에요."],["도움을 받은 뒤","도와주셔서 감사합니다."],["길에서 부딪혔을 때","죄송합니다. 괜찮으세요?"]],
+  family: [["물을 부탁할 때","물 한 잔 주세요."],["거실이 더울 때","창문을 열어 줄래요?"],["함께 밥을 먹자고 할 때","같이 저녁 먹어요."],["전화의 글씨가 작을 때","이 문자를 읽어 줄래요?"],["외출 전에","몇 시에 출발해요?"],["집에 돌아와서","저 왔어요."]],
+  hospital: [["접수할 때","진료 예약을 확인해 주세요."],["진료실을 찾을 때","진료실이 어디에 있나요?"],["기다리는 시간을 물을 때","얼마나 더 기다려야 하나요?"],["다음 방문을 잡을 때","다음 예약은 언제인가요?"],["안내를 잘 못 들었을 때","천천히 다시 말씀해 주세요."],["병원에서 나가기 전에","수납하는 곳이 어디인가요?"]],
+  therapy: [["잠깐 쉬고 싶을 때","잠깐 쉬어도 될까요?"],["동작이 어려울 때","한 번 더 보여 주세요."],["속도가 빠를 때","조금 천천히 해 주세요."],["연습이 끝났을 때","오늘 훈련을 마쳤어요."],["준비가 되었을 때","이제 시작할 수 있어요."],["설명을 다시 듣고 싶을 때","어떻게 하는지 다시 알려 주세요."]],
+  cafe: [["음료를 주문할 때","따뜻한 차 한 잔 주세요."],["포장을 요청할 때","포장해 주세요."],["메뉴를 보고 싶을 때","메뉴판을 보여 주세요."],["계산할 때","카드로 결제할게요."],["얼음 없이 마시고 싶을 때","얼음은 빼 주세요."],["조용한 자리를 찾을 때","조용한 자리가 있나요?"]],
+  shop: [["우유를 찾을 때","우유는 어디에 있나요?"],["가격을 물을 때","이건 얼마인가요?"],["봉투를 요청할 때","봉투 하나 주세요."],["물건을 교환할 때","이 물건을 교환할 수 있나요?"],["수량을 말할 때","이걸 두 개 주세요."],["계산을 마친 뒤","영수증 주세요."]],
+  transit: [["버스 노선을 물을 때","이 버스가 역에 가나요?"],["정류장을 찾을 때","버스 정류장이 어디에 있나요?"],["갈아타야 할 때","어디에서 갈아타나요?"],["택시에서 목적지를 말할 때","시청 앞에 내려 주세요."],["열차 시간을 확인할 때","기차가 몇 시에 출발하나요?"],["하차를 준비할 때","다음 정류장에서 내릴게요."]],
+  feeling: [["기분이 좋을 때","오늘 기분이 좋아요."],["걱정이 될 때","조금 걱정돼요."],["오랜 친구를 만났을 때","다시 만나서 반가워요."],["기대와 달랐을 때","조금 아쉬워요."],["몸과 마음이 편할 때","마음이 편안해요."],["기다리기 힘들 때","조금 답답해요."]],
+  health: [["무릎이 아플 때","오른쪽 무릎이 아파요."],["목이 마를 때","목이 말라요."],["어지러울 때","어지러워서 잠깐 앉고 싶어요."],["배가 불편할 때","아침부터 배가 불편해요."],["피곤할 때","지금은 조금 쉬고 싶어요."],["손이 저릴 때","왼손이 저려요."]],
+  help: [["문을 열기 어려울 때","문 여는 것을 도와주세요."],["선반이 높을 때","저 위에 있는 물건을 내려 주세요."],["길을 잃었을 때","이 주소로 가는 길을 알려 주세요."],["봉지를 열기 어려울 때","이 봉지를 열어 주실래요?"],["표지판이 잘 안 보일 때","저 안내문을 읽어 주세요."],["짐이 무거울 때","가방을 잠깐 들어 주세요."]]
+};
+
+const bankLocations = ["집", "공원", "시장", "도서관", "병원", "카페"];
+const shapeSet = ["▲","■","●","◆","★","⬟","⬢","□","◇","△"];
+const arrows = ["↑","→","↓","←"];
+const directionsForBank = ["위쪽","오른쪽","아래쪽","왼쪽"];
+const alphabet = ["가","나","다","라","마","바","사","아","자","차"];
+const bankMoney = value => value.toLocaleString("ko-KR") + "원";
+const bankExamples = {
+  describe: index => {
+    const [line, icon] = everydayActions[index];
+    return [`${icon} 어떤 행동인가요? 문장으로 말해 보세요.`, line + "."];
+  },
+  category: index => {
+    const groups = [
+      ["과일","사과, 배"],["채소","당근, 양파"],["옷","바지, 셔츠"],["주방 도구","국자, 냄비"],["가구","의자, 식탁"],
+      ["교통수단","버스, 기차"],["계절","봄, 겨울"],["운동","걷기, 수영"],["바다 동물","고래, 문어"],["가전제품","세탁기, 냉장고"],
+      ["욕실 물건","비누, 수건"],["음료","물, 차"],["문구","연필, 가위"],["악기","피아노, 기타"],["새","참새, 까치"]
+    ];
+    const [name, examples] = groups[index % groups.length];
+    return [index < 15 ? `${name}의 예를 두 가지 말해 보세요.` : `${name}의 예를 한 가지 말하고 무엇을 골랐는지 설명해 보세요.`, `예시: ${examples}`];
+  },
+  respond: index => {
+    const topics = ["무엇을 보았나요?", "어떤 소리를 들었나요?", "누구와 함께 있었나요?", "무슨 일을 했나요?", "어떤 기분이었나요?"];
+    return [`${bankLocations[index % 6]}에 갔을 때 ${topics[Math.floor(index / 6)]}`, "기억나는 일을 한 문장으로 말해 보세요."];
+  },
+  "write-sentence": index => {
+    const [line, icon, action] = everydayActions[index];
+    return [`${icon} ‘${action}’에 대해 한 문장으로 적어 보세요.`, `예시: ${line}.`];
+  },
+  "listen-action": index => {
+    const [line, icon, action] = everydayActions[index];
+    return [line, `${icon} ${action}`, ...[7, 14].map(offset => {
+      const [, otherIcon, otherAction] = everydayActions[(index + offset) % 30];
+      return `${otherIcon} ${otherAction}`;
+    })];
+  },
+  "listen-instruction": index => {
+    const names = ["별","세모","네모","동그라미","마름모","하트"];
+    const symbols = ["★","▲","■","●","◆","♥"];
+    return [`‘${names[index % 6]}’ 뒤에 숫자 ${1 + Math.floor(index / 6)}가 붙은 것을 누르세요.`,
+      `${symbols[index % 6]} ${1 + Math.floor(index / 6)}`, `${symbols[(index + 1) % 6]} ${1 + Math.floor(index / 6)}`,
+      `${symbols[index % 6]} ${2 + Math.floor(index / 6)}`];
+  },
+  "listen-story": index => {
+    const [word] = everydayObjects[index];
+    return [`민수가 가방에서 물건을 하나 꺼냈어요. 꺼낸 물건은 바로 ${word}. 가방 속에 무엇이 있었나요?`, word,
+      everydayObjects[(index + 7) % 30][0], everydayObjects[(index + 14) % 30][0]];
+  },
+  "match-sentence": index => [everydayActions[index][0] + ".", ...[0, 7, 14].map(offset => everydayActions[(index + offset) % 30][1])],
+  "read-meaning": index => {
+    const [line] = everydayActions[index];
+    const periods = ["아침에","점심에","저녁에"];
+    return [`지우는 ${periods[index % 3]} ${line}. 언제 했나요?`, ...[0, 1, 2].map(offset => periods[(index + offset) % 3])];
+  },
+  "letter-order": index => {
+    const [object] = everydayObjects[index];
+    const [word, icon] = { 배:["복숭아","🍑"], 책:["공책","📓"] }[object] ?? everydayObjects[index];
+    const letters = [...word];
+    const reversed = letters.slice().reverse().join("");
+    const wrongLetter = letters.at(-1) === "가" ? "나" : "가";
+    return [`${icon} 올바른 글자 순서를 골라 주세요.`, letters.join(" → "),
+      (reversed === word ? [...letters.slice(1), "나"] : [...reversed]).join(" → "),
+      [...letters.slice(0, -1), wrongLetter].join(" → ")];
+  },
+  "sentence-blank": index => {
+    const [word, icon] = everydayObjects[index];
+    const blanks = "□".repeat(word.length);
+    return [`${icon} 그림 속 물건 이름은 ${blanks}.`, word, ...[7, 14].map(offset => everydayObjects[(index + offset) % 30][0])];
+  },
+  "memory-number": (index, level) => {
+    const size = level + 2;
+    const code = String(10 ** (size - 1) + (index * 7919 + 641) % (9 * 10 ** (size - 1)));
+    const rotate = shift => code.slice(shift) + code.slice(0, shift);
+    const alternatives = [...new Set([rotate(1), rotate(2), code.slice(0, -1) + ((Number(code.at(-1)) + 1) % 10),
+      code.slice(0, -1) + ((Number(code.at(-1)) + 2) % 10)])].filter(value => value !== code).slice(0, 2);
+    return [[...code].join(" "), code, ...alternatives];
+  },
+  "memory-word": index => [`${everydayObjects[index][0]} · ${everydayObjects[(index + 1) % 30][0]}`, ...[0, 7, 14].map(offset => everydayObjects[(index + offset) % 30][0])],
+  "memory-place": index => {
+    const here = index % 6;
+    const marker = ["●","★","▲","◆","♥"][Math.floor(index / 6)];
+    const places = ["위 왼쪽","위 가운데","위 오른쪽","아래 왼쪽","아래 가운데","아래 오른쪽"];
+    const cells = places.map((_, slot) => slot === here ? marker : "□");
+    return [cells.slice(0, 3).join(" ") + " ｜ " + cells.slice(3).join(" "), ...[0, 2, 4].map(offset => places[(here + offset) % 6])];
+  },
+  "memory-order": index => {
+    const icons = [0,7,14].map(offset => everydayObjects[(index + offset) % 30][1]);
+    return [[0,1,2].map(i => icons[i]).join(" → "), ...[[0,1,2],[1,0,2],[2,1,0]].map(order => order.map(i => icons[i]).join(" → "))];
+  },
+  "same-picture": index => [`${everydayObjects[index][1]}와 같은 그림을 고르세요.`, ...[0,7,14].map(offset => everydayObjects[(index + offset) % 30][1])],
+  "different-picture": index => {
+    const same = everydayObjects[(index + 7) % 30][1];
+    const other = everydayObjects[index][1];
+    return [`${Array.from({length:4}, (_, slot) => slot === index % 4 ? other : same).join(" ")} 중 다른 그림`, other, same];
+  },
+  "same-shape": index => {
+    const end = 5 + Math.floor(index / 10);
+    const row = [0, 3, end].map(offset => shapeSet[(index + offset) % 10]).join(" ");
+    return [`‘${row}’와 같은 순서의 줄을 고르세요.`, row, row.split(" ").reverse().join(" "),
+      [0, 3, end + 1].map(offset => shapeSet[(index + offset) % 10]).join(" ")];
+  },
+  "missing-part": index => {
+    const pairs = [["신발","신발 한 짝"],["양말","양말 한 짝"],["장갑","장갑 한 짝"],["냄비","냄비 뚜껑"],["우유병","병뚜껑"],
+      ["연필","지우개"],["자물쇠","열쇠"],["그림 액자","액자 받침"],["손전등","건전지"],["휴대전화","충전기"],
+      ["전기 콘센트","전원 플러그"],["주전자","주전자 뚜껑"],["셔츠","단추"],["운동화","신발 끈"],["침대","매트리스"],
+      ["이불","이불 커버"],["베개","베갯잇"],["붓","물감"],["재봉 바늘","실"],["빨래 건조대","빨래집게"],
+      ["세탁기","세탁 세제"],["칫솔","치약"],["화분","흙"],["프린터","종이"],["자전거","자전거 펌프"],
+      ["벽걸이 시계","고정 나사"],["우편 봉투","우표"],["안경","안경집"],["카메라","메모리 카드"],["만년필","잉크"]];
+    const [object, part] = pairs[index];
+    return [`‘${object}’에 필요한 물건을 고르세요.`, part, "신문", "사과"];
+  },
+  compare: index => [`${13 + index}, ${4 + index}, ${7 + index} 중 가장 큰 수는?`, String(13 + index), String(4 + index), String(7 + index)],
+  money: (index, level) => {
+    const denomination = [100,500][index % 2];
+    const count = 2 + Math.floor(index / 2);
+    const bills = 1 + index % 5;
+    const coinCount = 1 + Math.floor(index / 5);
+    const price = 1000 + (index + 1) * 100;
+    const base = [denomination * count, 1000 * (index + 2), bills * 1000 + coinCount * 100, 5000 - price][level];
+    const prompt = [`${denomination}원 동전 ${count}개는 얼마인가요?`, `1,000원 지폐 ${index + 2}장은 얼마인가요?`,
+      `1,000원 지폐 ${bills}장과 100원 동전 ${coinCount}개는 얼마인가요?`, `${bankMoney(price)}에 5,000원을 냈어요. 거스름돈은?`][level];
+    return [prompt, ...[base, base + 100, base - 100].map(bankMoney)];
+  },
+  patterns: (index, level) => {
+    const colors = ["🔴","🔵","🟡","🟢","🟣","🟠"];
+    const set = level === 0 ? colors : shapeSet;
+    const a = set[index % set.length], b = set[(index + 1 + Math.floor(index / set.length)) % set.length];
+    const c = set.find(value => value !== a && value !== b);
+    if (level === 2) {
+      const step = 2 + index % 5;
+      return [`${index + 1}, ${index + 1 + step}, ${index + 1 + 2 * step}, □`, ...[3 * step, 3 * step + 1, 2 * step + 1].map(value => String(index + 1 + value))];
+    }
+    if (level === 3) return [`${a}${index + 1} ${b}${index + 2} ${a}${index + 3} ${b}${index + 4} □`, `${a}${index + 5}`, `${b}${index + 5}`, `${a}${index + 4}`];
+    return [`${a} ${b} ${a} ${b} □`, a, b, c];
+  },
+  classify: index => {
+    const [word, icon] = everydayObjects[index];
+    const groups = ["과일","채소","음식·음료","옷과 소품","생활 도구","교통수단"];
+    const group = index < 6 ? 0 : index < 12 ? 1 : index < 16 ? 2 : index < 22 ? 3 : index < 28 ? 4 : 5;
+    return [`${icon} ${word}는 어느 종류인가요?`, ...[0,2,4].map(offset => groups[(group + offset) % 6])];
+  },
+  shapes: index => {
+    const [symbol, name] = [["▲","삼각형"],["■","사각형"],["●","원"],["◆","마름모"],["★","별"]][index % 5];
+    const others = shapeSet.filter(value => value !== symbol);
+    return [`${others[Math.floor(index / 5)]} 말고 ${name}을 찾으세요.`, symbol, others[Math.floor(index / 5)], others[Math.floor(index / 5) + 1]];
+  },
+  direction: index => {
+    const direction = index % 4;
+    const symbol = alphabet[Math.floor(index / 4)];
+    return [`${directionsForBank[direction]}을 가리키는 ‘${symbol}’ 화살표를 고르세요.`,
+      ...[0,1,2].map(offset => `${symbol} ${arrows[(direction + offset) % 4]}`)];
+  },
+  position: index => {
+    const options = ["왼쪽","가운데","오른쪽"];
+    const spot = index % 3;
+    const marker = shapeSet[Math.floor(index / 3)];
+    return [`${options.map((_, slot) => slot === spot ? marker : "·").join("  ")} — ${marker}는 어디에 있나요?`,
+      ...[0,1,2].map(offset => options[(spot + offset) % 3])];
+  },
+  rotation: index => {
+    const origin = index % 4;
+    const clockwise = Math.floor(index / 4) % 2 === 0;
+    const quarter = [1,2,3,1][Math.floor(index / 8)];
+    const result = (origin + (clockwise ? quarter : 4 - quarter)) % 4;
+    return [`${index < 24 ? "" : "종이에 그린 "}${arrows[origin]}를 ${clockwise ? "시계" : "반시계"} 방향으로 ${quarter * 90}도 돌리면?`,
+      ...[0,1,2].map(offset => arrows[(result + offset) % 4])];
+  },
+  "picture-puzzle": index => [0,3,8,15].map(offset => everydayObjects[(index + offset) % 30][1]),
+  clock: (index, level) => {
+    const hour = index % 12 + 1;
+    const minute = 5 * (1 + Math.floor(index / 12) + index % 3);
+    const hourText = value => `${(value - 1) % 12 + 1}시`;
+    const clockFace = String.fromCodePoint((level === 0 ? 0x1f550 : 0x1f55c) + hour - 1);
+    if (level < 2) {
+      const scene = ["벽시계","탁상시계","손목시계"][Math.floor(index / 12)];
+      const suffix = level === 1 ? " 30분" : "";
+      return [`${scene} ${clockFace} — 몇 시인가요?`, ...[0,1,2].map(offset => hourText(hour + offset) + suffix)];
+    }
+    if (level === 2) return [`짧은 바늘은 ${hour}를 조금 지났고 긴 바늘은 ${minute / 5}을 가리켜요.`,
+      `${hour}시 ${minute}분`, `${hour}시 ${minute + 5}분`, `${hourText(hour + 1)} ${minute}분`];
+    const hoursLater = 1 + Math.floor(index / 12);
+    return [`${hour}시에서 ${hoursLater}시간 뒤는?`, ...[0,1,2].map(offset => hourText(hour + hoursLater + offset))];
+  },
+  "today-date": index => {
+    const daysAgo = index % 15 + 1;
+    const future = index >= 15;
+    const date = new Date();
+    date.setDate(date.getDate() + (future ? daysAgo : -daysAgo));
+    const format = new Intl.DateTimeFormat("ko-KR", {dateStyle:"full"});
+    return [`${format.format(new Date())}을 기준으로 ${daysAgo}일 ${future ? "뒤" : "전"}은 몇 월 며칠인가요?`, format.format(date)];
+  },
+  "current-place": index => {
+    const prompts = ["창문이나 문이 있나요?", "가까이에 무엇이 있나요?", "어떤 소리가 들리나요?", "가까이에 누구와 함께 있나요?", "앉아 있나요, 서 있나요?"];
+    const focus = ["지금 있는 곳 이름", "지금 있는 곳의 종류", "지금 있는 곳을 찾는 방법", "지금 있는 곳의 특징", "여기에 온 이유", "주변에서 보이는 것"];
+    return [`${prompts[Math.floor(index / 6)]} ‘${focus[index % 6]}’에 대해 말해 보세요.`, "주변을 살펴보고 지금 있는 곳을 설명해 보세요."];
+  }
+};
+
+function mazeBank() {
+  const mazes = [];
+  // Keep a guaranteed path open and vary connected side corridors and dead ends.
+  const path = new Set([0,1,5,9,10,11]);
+  const walls = [2,3,4,6,7,8,12,13,14,15];
+  for (let index = 0; index < 30; index += 1) {
+    const mask = (index * 37 + 26) % 1024;
+    const cells = Array.from({length:16}, (_, slot) => slot === 11 ? "G" :
+      path.has(slot) || !(mask & (1 << walls.indexOf(slot))) ? "." : "#");
+    mazes.push(Array.from({length:4}, (_, row) => Array.from({length:4}, (_, column) =>
+      cells[index % 2 ? column * 4 + row : row * 4 + column]).join("")));
+  }
+  return mazes;
+}
+
+const expandedMazes = mazeBank();
+bankExamples.maze = index => expandedMazes[index];
+
+for (const exercise of exercises) {
+  const conversation = conversationPractice[exercise.id];
+  const generate = conversation ? index => {
+    const [situation, sample] = conversation[index % conversation.length];
+    const prompts = ["어떻게 말할까요?", "짧게 부탁해 보세요.", "정중하게 한 문장으로 말해 보세요.",
+      "먼저 무슨 말을 할지 연습해 보세요.", "상대에게 필요한 말을 직접 해 보세요."];
+    return [`${situation} ${prompts[Math.floor(index / 6)]}`, sample];
+  } : bankExamples[exercise.id];
+  if (!generate) continue;
+  const original = exercise.makeItems;
+  exercise.variedBank = true;
+  exercise.makeItems = level => {
+    const source = original(level);
+    const items = [...source];
+    const keyFor = item => ["maze", "puzzle"].includes(exercise.kind) ? JSON.stringify(item) : item[0];
+    const keys = new Set(source.map(keyFor));
+    for (let index = 0; index < 30 && items.length < 30; index += 1) {
+      const item = generate(index, level);
+      const key = keyFor(item);
+      if (!keys.has(key)) { keys.add(key); items.push(item); }
+    }
+    return items;
+  };
+}
