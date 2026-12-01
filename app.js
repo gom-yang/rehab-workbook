@@ -13,14 +13,6 @@ for (const [tag, title] of reviewGroups) {
 }
 const ids = exercises.map(({ id }) => id);
 const byId = Object.fromEntries(exercises.map(exercise => [exercise.id, exercise]));
-const matchingVoices = () => (speech?.getVoices() ?? []).filter(voice => /^ko\b/i.test(voice.lang));
-const preferredMale = voice => /(?:^|\W)male(?:\W|$)|남성|남자|인준|봉진|재현|injun|bongjin|jaehyun|yuna\s*\(male\)/i.test(voice.name);
-const voiceId = voice => voice.voiceURI || voice.name;
-const chosenVoice = settings => {
-  const voices = matchingVoices();
-  return voices.find(voice => voiceId(voice) === settings.voiceId) ?? voices.find(preferredMale) ??
-    voices.find(voice => voice.localService) ?? voices[0];
-};
 const settingsKey = "rehab-workbook.settings.v2";
 const recordsKey = "rehab-workbook.records.v1";
 const progressKey = "rehab-workbook.progress.v1";
@@ -73,7 +65,6 @@ function configuration() {
     }));
   const voice = saved.voice ?? {};
   return { plan, textSize: ["normal", "large", "extra"].includes(saved.textSize) ? saved.textSize : "large", voice: {
-    voiceId: typeof voice.voiceId === "string" ? voice.voiceId : "",
     rate: normalizeNumber(voice.rate, timing.rate, 0.5, 1.5, false),
     repeats: normalizeNumber(voice.repeats, timing.repeats, 1, 5),
     wait: normalizeNumber(voice.wait, timing.wait, 0, 60),
@@ -233,9 +224,7 @@ function settings(focus) {
       ${button("add", "추가")}</div>
       <small>따라 말하기는 중복 없이 출제해요. 문제는 준비된 수만큼 나올 수 있어요.</small>
     </fieldset><fieldset><legend>음성 및 진행</legend>
-      <label>한국어 음성 <select name="voiceId"></select></label>
-      <p id="voice-availability" class="muted"></p>
-      ${button("preview-voice", "선택한 음성 미리 듣기", true)}
+      ${button("preview-voice", "기본 음성 미리 듣기", true)}
       <p id="preview-status" role="status"></p>
       ${fields.map(([id, title, min, max, step]) => `<label>${title} <input name="${id}" type="number"
         min="${min}" max="${max}" step="${step}" value="${draft.voice[id]}" required></label>`).join("")}
@@ -244,43 +233,25 @@ function settings(focus) {
         .map(([value,label]) => `<option value="${value}" ${draft.textSize === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <p class="muted">브라우저의 사이트 데이터를 삭제하면 설정, 훈련 기록, 이어서 할 내용이 지워질 수 있어요.</p>
     </fieldset><button>설정 저장</button><p id="feedback" role="status"></p></form></section>`;
-  refreshVoices();
   const target = main.querySelector(focus ?? "h1") ?? main.querySelector("#add-training");
   const details = target.closest("details");
   if (details && !target.matches("summary")) details.open = true;
   target.focus();
 }
 
-function refreshVoices() {
-  const select = main.querySelector('[name="voiceId"]');
-  if (!select) return;
-  const voices = matchingVoices();
-  select.replaceChildren(new Option("자동 선택 · 알려진 남성 음성 우선", ""));
-  if (draft.voice.voiceId && !voices.some(voice => voiceId(voice) === draft.voice.voiceId)) {
-    select.add(new Option("저장된 음성 · 현재 사용할 수 없음", draft.voice.voiceId));
-  }
-  voices.forEach(voice => select.add(new Option(voice.name, voiceId(voice))));
-  select.value = draft.voice.voiceId;
-  main.querySelector("#voice-availability").textContent = !voices.length ? "사용 가능한 한국어 음성이 없어요. 기기의 한국어 읽기 음성을 확인해 주세요."
-    : voices.some(preferredMale) ? "미리 듣기로 원하는 목소리를 확인해 보세요."
-      : "남성으로 확인되는 이름의 음성이 없어요. 목록의 음성은 미리 들어보고 고를 수 있어요.";
-}
-
 function previewVoice() {
   const status = main.querySelector("#preview-status");
-  const voice = chosenVoice(draft.voice);
   stopAudio();
-  if (!voice || typeof SpeechSynthesisUtterance !== "function") {
+  if (!speech || typeof SpeechSynthesisUtterance !== "function") {
     status.textContent = "미리 들을 수 있는 한국어 음성이 없어요.";
     return;
   }
   const sample = new SpeechSynthesisUtterance("안녕하세요. 함께 걷는 재활입니다.");
-  sample.voice = voice;
-  sample.lang = voice.lang;
+  sample.lang = "ko-KR";
   sample.rate = draft.voice.rate;
-  status.textContent = `${voice.name} 미리 듣기`;
+  status.textContent = "기본 음성을 재생하고 있어요.";
   sample.onend = () => { status.textContent = ""; };
-  sample.onerror = () => { status.textContent = "재생할 수 없어요. 다른 한국어 음성을 골라 보세요."; };
+  sample.onerror = () => { status.textContent = "기기의 기본 한국어 음성을 재생할 수 없어요."; };
   speech.speak(sample);
 }
 
@@ -500,7 +471,6 @@ function speak(text, followAlong = false) {
   const run = audioRun;
   const output = document.querySelector("#timer");
   const toggle = document.querySelector('[data-action="pause"]');
-  const voice = chosenVoice(session.voice);
   const { rate, repeats, wait } = session.voice;
   const hint = document.querySelector("#voice-hint");
   function finish(message) {
@@ -511,7 +481,7 @@ function speak(text, followAlong = false) {
       countdown(wait, () => { output.textContent = "준비되면 다음 문제를 눌러 주세요."; });
     }
   }
-  if (!voice || typeof SpeechSynthesisUtterance !== "function") {
+  if (!speech || typeof SpeechSynthesisUtterance !== "function") {
     finish("기기에서 한국어 음성을 찾을 수 없어요.");
     return;
   }
@@ -533,7 +503,6 @@ function speak(text, followAlong = false) {
     played += 1;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "ko-KR";
-    utterance.voice = voice;
     utterance.rate = rate;
     output.textContent = `듣기 ${played} / ${repeats}`;
     utterance.onend = () => {
@@ -1235,8 +1204,6 @@ main.addEventListener("input", event => {
     row.querySelector("[data-level-label]").textContent = byId[training.id].levels[training.level];
     row.querySelector("[data-count-label]").textContent = training.count;
     document.querySelector("#total").textContent = totals(draft.plan.map(prepareStage));
-  } else if (field.name === "voiceId") {
-    draft.voice.voiceId = field.value;
   } else if (field.name === "textSize") {
     draft.textSize = field.value;
   } else {
@@ -1281,7 +1248,6 @@ window.addEventListener("pagehide", () => {
   stopTimer();
   stopAudio();
 });
-speech?.addEventListener("voiceschanged", refreshVoices);
 document.addEventListener("visibilitychange", () => {
   if (!session || session.finished) return;
   if (document.hidden) {
