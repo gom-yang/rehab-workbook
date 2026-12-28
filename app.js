@@ -292,7 +292,8 @@ function settings(focus) {
     </fieldset><fieldset><legend>효과음</legend>
       ${[["correct","정답"],["stage","개별 훈련 완료"],["daily","오늘의 훈련 모두 완료"]].map(([key,label])=>`<div class="effect-row"><label><input type="checkbox" name="effect-${key}" ${draft.effects[key]?"checked":""}> ${label}</label><button type="button" class="secondary" data-action="preview-effect" data-effect="${key}">미리 듣기</button></div>`).join("")}
       <label>효과음 크기 <input name="effect-volume" type="range" min="0" max="100" value="${draft.effects.volume}"> <output id="effect-volume">${draft.effects.volume}%</output></label>
-      <p class="muted">음성 읽기와 별개로 설정해요. 기기 볼륨도 확인해 주세요.</p>
+      <p id="effect-status" role="status" aria-live="polite"></p>
+      <p class="muted">음성 읽기와 별개로 설정해요. 소리가 안 들리면 기기의 미디어 볼륨·무음 모드와 블루투스 연결을 확인해 주세요.</p>
       </fieldset><fieldset><legend>사칙연산 문제 표시</legend>
       <label>표시 방식 <select name="arithmeticFormat">${[["mixed","가로셈 · 세로셈 섞어서"],["horizontal","가로셈"],["vertical","세로셈"]].map(([value,label])=>`<option value="${value}" ${draft.arithmeticFormat===value?"selected":""}>${label}</option>`).join("")}</select></label>
       <p class="muted">여러 연산이 섞인 식은 가로셈으로 표시해요. 새로 시작하는 훈련부터 적용됩니다.</p>
@@ -496,7 +497,7 @@ function records(period = "all") {
 
 function stopAudio() {
   audioRun += 1;
-  speech?.cancel();
+  if (speech?.speaking || speech?.pending || speech?.paused) speech.cancel();
   if (speech?.paused) speech.resume();
 }
 
@@ -958,7 +959,7 @@ function answer(correct, choice) {
 function showAnswer(choice, play = true, delay = 0) {
   const speakResult = line => {
     const run = audioRun;
-    if (delay) setTimeout(() => { if (audioRun === run) speak(line); }, delay + 30);
+    if (delay) afterEffect(() => { if (audioRun === run) speak(line); });
     else speak(line);
   };
   const feedback = document.querySelector("#feedback");
@@ -1175,7 +1176,18 @@ main.addEventListener("click", event => {
       break;
     }
     case "preview-voice": stopEffects(); previewVoice(); break;
-    case "preview-effect": stopAudio(); playEffect(control.dataset.effect, {...draft.effects, [control.dataset.effect]: true}); break;
+    case "preview-effect": {
+      stopAudio();
+      const status = main.querySelector("#effect-status");
+      status.textContent = "효과음 재생을 시작해요.";
+      playEffect(control.dataset.effect, {...draft.effects, [control.dataset.effect]: true}, result => {
+        const messages = { playing: "효과음을 재생하고 있어요.", ended: "재생 완료. 소리가 안 들리면 기기의 미디어 볼륨과 무음 모드를 확인해 주세요.",
+          muted: "효과음 크기가 0%예요. 음량을 높인 후 다시 눌러 주세요.",
+          failed: "효과음을 재생할 수 없어요. 기기 음량을 확인하고 다시 눌러 주세요." };
+        status.textContent = messages[result] ?? "";
+      });
+      break;
+    }
     case "pause-training": leaveTraining(); break;
     case "keep-training": main.querySelector("#pause-training").close(); break;
     case "save-exit":

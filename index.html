@@ -8,15 +8,16 @@
   <link rel="stylesheet" href="./style.css?v=20261228">
   <script src="./sudoku-engine.js?v=20261228" defer></script>
   <script src="./sudoku-bank.js?v=20261228" defer></script>
-  <script src="./effects.js?v=20261228" defer></script>
+  <script src="./effects.js?v=20261228-audio2" defer></script>
   <script src="./exercises.js?v=20261228" defer></script>
-  <script src="./app.js?v=20261228" defer></script>
+  <script src="./app.js?v=20261228-audio2" defer></script>
 </head>
 <body>
   <header class="shell top">
     <a class="brand" href="#home"><span class="footprints" aria-hidden="true"></span> 함께 걷는 재활</a>
     <nav aria-label="주 메뉴"><a href="#home">홈</a><a href="#records">훈련 기록</a><a href="#settings">보호자 설정</a></nav>
   </header>
+  <audio id="effect-player" preload="auto" playsinline aria-hidden="true" hidden></audio>
   <main id="main" class="shell" tabindex="-1"></main>
   <noscript>훈련을 이용하려면 브라우저에서 자바스크립트를 켜 주세요.</noscript>
   <footer class="shell">함께 걷는 재활 · Rehab Workbook</footer>
