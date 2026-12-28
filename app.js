@@ -8,7 +8,7 @@ for (const [tag, title] of reviewGroups) {
     id: `review-${tag}`, title, domain: "복습", kind: "review", levels: ["저장된 문제"],
     makeItems: () => load(reviewKey, []).filter(entry => entry?.tags?.includes(tag) &&
       byId[entry.id] && byId[entry.id].kind !== "review" &&
-      (entry.question || byId[entry.id].makeItems(entry.level)?.[entry.index]))
+      reviewQuestion(entry))
   });
 }
 const ids = exercises.map(({ id }) => id);
@@ -18,6 +18,52 @@ const recordsKey = "rehab-workbook.records.v1";
 const progressKey = "rehab-workbook.progress.v1";
 const detailKey = "rehab-workbook.record-details.v1";
 const repetitionKey = "rehab-workbook.repetition-history.v1";
+const sudokuHistoryKey = "rehab-workbook.sudoku-history.v1";
+const sudokuExtraKey = "rehab-workbook.sudoku-extra.v1";
+function reviewQuestion(entry) {
+  return entry.question ?? (entry.id === "sudoku" ? legacySudokuLevels[entry.level]?.[entry.index] : byId[entry.id]?.makeItems(entry.level)?.[entry.index]);
+}
+function sudokuIdentity(item) { return item.id ?? "legacy:" + item.clues.join(""); }
+function sudokuHistory() { return new Map(load(sudokuHistoryKey, []).filter(row => Array.isArray(row) && typeof row[0] === "string")); }
+function chooseSudoku(level, count, selection) {
+  const history = selection.sudokuHistory;
+  const extras = load(sudokuExtraKey, []).filter(p => p && p.level === level && p.id && Array.isArray(p.clues) && Array.isArray(p.solution));
+  const pool = [...sudokuLevels[level], ...extras];
+  const unused = shuffled(pool.filter(p => !history.has(sudokuIdentity(p)) && !selection.sudokuUsed.has(sudokuIdentity(p))));
+  // 4×4 and 6×6 stay at ten; 9×9 may grow with verified fresh puzzles after exhaustion.
+  if (level >= 2 && count > unused.length) {
+    const allExtras = load(sudokuExtraKey, []);
+    const signatures = new Set(pool.map(p => SudokuEngine.signature(p.clues)));
+    const masks = new Set(pool.map(p => p.clues.map(v => v ? 1 : 0).join("")));
+    for (let i = 0; i < Math.min(3, count - unused.length + 2) && unused.length < count && allExtras.length < 300; i++) {
+      const p = SudokuEngine.generate(level, 12);
+      if (!p || signatures.has(SudokuEngine.signature(p.clues)) || masks.has(p.clues.map(v => v ? 1 : 0).join(""))) continue;
+      p.id = "extra-" + level + "-" + p.clues.join(""); p.level = level;
+      signatures.add(SudokuEngine.signature(p.clues)); masks.add(p.clues.map(v => v ? 1 : 0).join(""));
+      allExtras.push(p); unused.push(p);
+    }
+    save(sudokuExtraKey, allExtras);
+  }
+  const cutoff = Date.now() - 90 * 86400000;
+  const previously = shuffled(pool.filter(p => history.has(sudokuIdentity(p)) && !selection.sudokuUsed.has(sudokuIdentity(p))));
+  const ageOrder = (a,b) => (history.get(sudokuIdentity(a)) || 0) - (history.get(sudokuIdentity(b)) || 0);
+  const older = previously.filter(p => history.get(sudokuIdentity(p)) <= cutoff).sort(ageOrder);
+  const recent = previously.filter(p => history.get(sudokuIdentity(p)) > cutoff).sort(ageOrder);
+  const result = [...unused, ...older, ...recent].slice(0, count);
+  result.forEach(p => selection.sudokuUsed.add(sudokuIdentity(p)));
+  return result;
+}
+function arithmeticParts(prompt) {
+  const m = /^(\d+) ([+−×÷]) (\d+)(?: (\+ (\d+)|\(몫과 나머지\)))?$/.exec(prompt);
+  if (!m || m[5] && m[2] !== "+") return null;
+  return { a:m[1], op:m[2], b:m[3], third:m[5], remainder:m[4] === "(몫과 나머지)" };
+}
+function arithmeticMarkup(prompt) {
+  const p = arithmeticParts(prompt);
+  if (!p) return escapeHtml(prompt);
+  if (p.op === "÷") return `<div class="vertical-division" aria-label="${escapeHtml(prompt)}"><span class="division-quotient">?</span><span class="division-divisor">${p.b}</span><span class="division-dividend">${p.a}</span></div>${p.remainder ? '<small class="calculation-note">몫과 나머지</small>' : ""}`;
+  return `<div class="vertical-calc" role="img" aria-label="${escapeHtml(prompt)}" style="--digits:${Math.max(p.a.length,p.b.length,p.third?.length ?? 0)}"><div><span></span><span>${p.a}</span></div><div><span>${p.third ? "" : p.op}</span><span>${p.b}</span></div>${p.third ? `<div><span>+</span><span>${p.third}</span></div>` : ""}<div class="vertical-result"><span></span><span>?</span></div></div>`;
+}
 const weekMs = 7 * 86400000;
 let session;
 let timer;
@@ -64,7 +110,8 @@ function configuration() {
       count: normalizeNumber(count, defaultRow(id).count, 1, 50)
     }));
   const voice = saved.voice ?? {};
-  return { plan, textSize: ["normal", "large", "extra"].includes(saved.textSize) ? saved.textSize : "large", voice: {
+  const effects = normalizeEffects(saved.effects);
+  return { plan, effects, arithmeticFormat: ["horizontal","vertical","mixed"].includes(saved.arithmeticFormat) ? saved.arithmeticFormat : "mixed", textSize: ["normal", "large", "extra"].includes(saved.textSize) ? saved.textSize : "large", voice: {
     rate: normalizeNumber(voice.rate, timing.rate, 0.5, 1.5, false),
     repeats: normalizeNumber(voice.repeats, timing.repeats, 1, 5),
     wait: normalizeNumber(voice.wait, timing.wait, 0, 60),
@@ -75,11 +122,13 @@ function configuration() {
 function prepareStage(row, selection) {
   const exercise = byId[row.id];
   const source = exercise.makeItems(row.level, row.count);
-  const count = exercise.kind === "review" || exercise.repetitionBank || exercise.variedBank
+  const count = exercise.kind === "sudoku" ? Math.min(row.count, source.length) : exercise.kind === "review" || exercise.repetitionBank || exercise.variedBank
     ? Math.min(row.count, source.length) : source.length ? row.count : 0;
   let items;
   let sourceIndices;
-  if (exercise.repetitionBank && selection?.used) {
+  if (exercise.kind === "sudoku" && selection?.sudokuHistory) {
+    items = chooseSudoku(row.level, count, selection);
+  } else if (exercise.repetitionBank && selection?.used) {
     const available = source.filter(item => !selection.used.has(item));
     const recent = item => selection.history.get(item) > selection.cutoff;
     const older = shuffled(available.filter(item => !recent(item)));
@@ -93,7 +142,15 @@ function prepareStage(row, selection) {
   } else {
     items = Array.from({ length: count }, (_, index) => source[index % source.length]);
   }
-  return { ...row, exercise, items, ...(sourceIndices ? { sourceIndices } : {}) };
+  const arithmetic = exercise.id === "math" || exercise.id.startsWith("arithmetic-");
+  let formats;
+  if (arithmetic && selection?.arithmeticFormat) {
+    const eligible = items.map((item,i) => arithmeticParts(item[0]) ? i : -1).filter(i=>i>=0);
+    const vertical = new Set(selection.arithmeticFormat === "vertical" ? eligible : selection.arithmeticFormat === "mixed"
+      ? shuffled(eligible).slice(0, Math.floor(eligible.length/2) + (eligible.length%2 && Math.random()<0.5 ? 1 : 0)) : []);
+    formats = items.map((_,i)=>vertical.has(i)?"vertical":"horizontal");
+  }
+  return { ...row, exercise, items, ...(formats ? { formats } : {}), ...(sourceIndices ? { sourceIndices } : {}) };
 }
 
 function totals(plan) {
@@ -226,13 +283,20 @@ function settings(focus) {
         `<optgroup label="${domain}">${exercises.filter(exercise => exercise.domain === domain)
           .map(exercise => `<option value="${exercise.id}">${exercise.title}</option>`).join("")}</optgroup>`).join("")}</select></label>
       ${button("add", "추가")}</div>
-      <small>따라 말하기는 중복 없이 출제해요. 문제는 준비된 수만큼 나올 수 있어요.</small>
+      <small>따라 말하기는 중복 없이 출제해요. 문제는 준비된 수만큼 나올 수 있어요. 스도쿠 4×4·6×6은 각각 최대 10판입니다.</small>
     </fieldset><fieldset><legend>음성 및 진행</legend>
       ${button("preview-voice", "기본 음성 미리 듣기", true)}
       <p id="preview-status" role="status"></p>
       ${fields.map(([id, title, min, max, step]) => `<label>${title} <input name="${id}" type="number"
         min="${min}" max="${max}" step="${step}" value="${draft.voice[id]}" required></label>`).join("")}
-    </fieldset><fieldset><legend>훈련 글씨 크기</legend>
+    </fieldset><fieldset><legend>효과음</legend>
+      ${[["correct","정답"],["stage","개별 훈련 완료"],["daily","오늘의 훈련 모두 완료"]].map(([key,label])=>`<div class="effect-row"><label><input type="checkbox" name="effect-${key}" ${draft.effects[key]?"checked":""}> ${label}</label><button type="button" class="secondary" data-action="preview-effect" data-effect="${key}">미리 듣기</button></div>`).join("")}
+      <label>효과음 크기 <input name="effect-volume" type="range" min="0" max="100" value="${draft.effects.volume}"> <output id="effect-volume">${draft.effects.volume}%</output></label>
+      <p class="muted">음성 읽기와 별개로 설정해요. 기기 볼륨도 확인해 주세요.</p>
+      </fieldset><fieldset><legend>사칙연산 문제 표시</legend>
+      <label>표시 방식 <select name="arithmeticFormat">${[["mixed","가로셈 · 세로셈 섞어서"],["horizontal","가로셈"],["vertical","세로셈"]].map(([value,label])=>`<option value="${value}" ${draft.arithmeticFormat===value?"selected":""}>${label}</option>`).join("")}</select></label>
+      <p class="muted">여러 연산이 섞인 식은 가로셈으로 표시해요. 새로 시작하는 훈련부터 적용됩니다.</p>
+      </fieldset><fieldset><legend>훈련 글씨 크기</legend>
       <label>문제 · 선택지 · 지시문 <select name="textSize">${[["normal","보통"],["large","크게"],["extra","아주 크게"]]
         .map(([value,label]) => `<option value="${value}" ${draft.textSize === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <p class="muted">브라우저의 사이트 데이터를 삭제하면 설정, 훈련 기록, 이어서 할 내용이 지워질 수 있어요.</p>
@@ -341,6 +405,11 @@ function trackQuestion(exercise, item) {
   stage.record.offersHints ||= ["open", "write-open", "listen", "write-listen"].includes(exercise.kind);
   if (session.visits.at(-1)?.stage !== session.stage) {
     session.visits.push({ stage: session.stage, date: Date.now() });
+  }
+  if (exercise.kind === "sudoku" && !session.state.sudokuExposureSaved) {
+    const history = sudokuHistory();
+    history.set(sudokuIdentity(item), Date.now());
+    session.state.sudokuExposureSaved = save(sudokuHistoryKey, [...history]);
   }
   if (exercise.repetitionBank && !session.state.exposureSaved) {
     const history = new Map(load(repetitionKey, []).filter(row => Array.isArray(row) && typeof row[0] === "string"));
@@ -470,6 +539,7 @@ function countdown(seconds, finished) {
 }
 
 function speak(text, followAlong = false) {
+  stopEffects();
   stopTimer();
   stopAudio();
   const run = audioRun;
@@ -542,12 +612,13 @@ function currentExercise() {
 function currentItem() {
   const stage = session.queue[session.stage];
   const item = stage.items[session.item];
-  return stage.exercise.kind === "review" ? item.question ?? byId[item.id].makeItems(item.level)[item.index] : item;
+  return stage.exercise.kind === "review" ? reviewQuestion(item) : item;
 }
 
 function reviewReference() {
   const { exercise, level, items, sourceIndices } = session.queue[session.stage];
   if (exercise.kind === "review") return items[session.item];
+  if (exercise.kind === "sudoku") return { id: exercise.id, level, index: items[session.item].id ?? session.item % 5, question: items[session.item] };
   return { id: exercise.id, level, index: exercise.repetitionBank
     ? exercise.repetitionBank[level].indexOf(items[session.item])
     : sourceIndices?.[session.item] ?? (exercise.variedBank ? 0 : session.item % exercise.makeItems(level).length) };
@@ -557,9 +628,9 @@ function markReview(tag, toggle = false) {
   const { id, level, index } = reviewReference();
   const list = load(reviewKey, []).filter(entry => entry && Array.isArray(entry.tags));
   const item = currentItem();
-  const variable = id.startsWith("arithmetic-") || byId[id].variedBank;
+  const variable = id.startsWith("arithmetic-") || byId[id].variedBank || id === "sudoku";
   const previous = list.find(entry => entry.id === id && entry.level === level && entry.index === index &&
-    (!variable || (byId[id].variedBank && !entry.question) || JSON.stringify(entry.question) === JSON.stringify(item)));
+    (!variable || (byId[id].variedBank && !entry.question) || JSON.stringify(reviewQuestion(entry)) === JSON.stringify(item)));
   const tags = new Set(previous?.tags);
   if (toggle && tags.has(tag)) tags.delete(tag);
   else tags.add(tag);
@@ -717,6 +788,9 @@ function question() {
   const { id, level, index } = reviewReference();
   const tags = load(reviewKey, []).find(entry => entry?.id === id && entry.level === level && entry.index === index)?.tags ?? [];
   const state = session.state;
+  const stage = session.queue[session.stage];
+  const vertical = (exercise.id === "math" || exercise.id.startsWith("arithmetic-")) &&
+    (stage.formats?.[session.item] ?? (stage.exercise.kind === "review" && configuration().arithmeticFormat === "vertical" ? "vertical" : "horizontal")) === "vertical";
   trackQuestion(exercise, item);
   let html;
   if (spoken) {
@@ -749,7 +823,7 @@ function question() {
   } else {
     const [prompt, ...options] = item;
     const displayed = kind === "blank" ? [...prompt].map(char => char === "□"
-      ? '<span class="blank" aria-label="빈칸">&nbsp;</span>' : char).join("") : prompt;
+      ? '<span class="blank" aria-label="빈칸">&nbsp;</span>' : char).join("") : vertical ? arithmeticMarkup(prompt) : prompt;
     html = `${kind === "blank" ? "<p>빈칸에 들어갈 글자를 골라 주세요.</p>" : listening ? "<p>문제를 듣고 답해 보세요.</p>" : ""}
       <div class="prompt" id="question-prompt" ${listening && !state.revealPrompt ? "hidden" : ""}>${listening && !state.revealPrompt ? "" : displayed}</div>
       ${listening ? audioControls("문제 듣기") + button("show-listening", "문제를 글로 보기", true) : ""}
@@ -854,6 +928,7 @@ function switchStage() {
   }
   stopTimer();
   stopAudio();
+  stopEffects();
   selectStage(index);
   question();
 }
@@ -875,10 +950,17 @@ function answer(correct, choice) {
   session.state.wrong = false;
   completeProblem();
   checkpoint();
-  showAnswer(choice);
+  stopAudio();
+  const duration = playEffect("correct", session.effects ?? configuration().effects);
+  showAnswer(choice, true, duration);
 }
 
-function showAnswer(choice, play = true) {
+function showAnswer(choice, play = true, delay = 0) {
+  const speakResult = line => {
+    const run = audioRun;
+    if (delay) setTimeout(() => { if (audioRun === run) speak(line); }, delay + 30);
+    else speak(line);
+  };
   const feedback = document.querySelector("#feedback");
   if (currentExercise().kind === "blank") {
     const [prompt, solution] = currentItem();
@@ -901,7 +983,7 @@ function showAnswer(choice, play = true) {
     });
     document.querySelector("#audio").hidden = false;
     document.querySelector('#audio [data-action="listen"]').hidden = false;
-    if (play) speak(prompt.replace(/□+/g, solution));
+    if (play) speakResult(prompt.replace(/□+/g, solution));
     feedback.textContent = `맞았어요! ${prompt.replace(/□+/g, solution)}`;
   } else if (currentExercise().kind === "opposite") {
     const item = currentItem();
@@ -912,7 +994,7 @@ function showAnswer(choice, play = true) {
     result.hidden = false;
     main.querySelector('.choice[data-index="0"]')?.classList.add("correct-choice");
     feedback.textContent = item.mode === "say" ? "내가 말한 답과 비교해 보세요." : "맞았어요!";
-    if (play) speak(`${item.target ?? item.prompt}, ${solution}`);
+    if (play) speakResult(`${item.target ?? item.prompt}, ${solution}`);
   } else {
     feedback.textContent = "맞았어요!";
   }
@@ -943,6 +1025,7 @@ function next() {
 }
 
 function finishStage() {
+  if (session.queue[session.stage].finished) return;
   checkpoint();
   const detailed = writeStageRecord(true);
   const { title } = session.queue[session.stage].exercise;
@@ -953,6 +1036,8 @@ function finishStage() {
   session.queue[session.stage].finished = true;
   const nextIndex = session.queue.findIndex((stage, index) => index > session.stage && !stage.finished);
   const remaining = nextIndex < 0 ? session.queue.findIndex(stage => !stage.finished) : nextIndex;
+  const effectSettings = session.effects ?? configuration().effects;
+  playEffectSequence(remaining < 0 && session.daily ? ["stage","daily"] : ["stage"], effectSettings);
   if (remaining >= 0) {
     selectStage(remaining);
     if (session.voice.rest) restScreen(saved);
@@ -988,6 +1073,7 @@ function route() {
   checkpoint();
   stopTimer();
   stopAudio();
+  stopEffects();
   session = undefined;
   const hash = location.hash.slice(1);
   const [page, id] = hash.split("/");
@@ -995,7 +1081,7 @@ function route() {
     const { plan, voice, textSize } = configuration();
     const active = page === "today" && savedProgress();
     if (active) {
-      session = { ...active, since: document.hidden ? null : Date.now() };
+      session = { ...active, effects: configuration().effects, since: document.hidden ? null : Date.now() };
       if (!session.queue[session.stage].record && !session.resting) session.queue[session.stage].previousVersion = true;
       if (session.resting) restScreen();
       else question();
@@ -1029,8 +1115,9 @@ function markIndividualInterrupted() {
 }
 
 function start(rows, voice, daily = false, textSize = configuration().textSize) {
+  const preferences = configuration();
   const selection = { history: new Map(load(repetitionKey, []).filter(Array.isArray)),
-    cutoff: Date.now() - weekMs, used: new Set() };
+    cutoff: Date.now() - weekMs, used: new Set(), sudokuHistory: sudokuHistory(), sudokuUsed: new Set(), arithmeticFormat: preferences.arithmeticFormat };
   const queue = rows.map(row => prepareStage(row, selection)).filter(stage => stage.items.length);
   if (!queue.length) {
     show('<section class="panel"><h1 tabindex="-1">실행할 훈련이 없어요</h1><p>맞춤 목록에 훈련을 추가하거나 복습할 문제를 먼저 저장해 주세요.</p><a class="button" href="#home">홈으로</a></section>');
@@ -1038,12 +1125,12 @@ function start(rows, voice, daily = false, textSize = configuration().textSize) 
   }
   for (const stage of queue) {
     if (stage.exercise.kind === "review") {
-      stage.items = stage.items.map(item => ({ ...item, question: item.question ?? byId[item.id].makeItems(item.level)[item.index] }));
+      stage.items = stage.items.map(item => ({ ...item, question: reviewQuestion(item) }));
     }
   }
   const started = Date.now();
   session = { version: 1, id: globalThis.crypto.randomUUID?.() ?? `${started}-${Math.random()}`, daily, started, elapsed: 0,
-    since: document.hidden ? null : started, queue, voice, textSize, stage: 0, item: 0, state: {},
+    since: document.hidden ? null : started, queue, voice, textSize, effects: preferences.effects, stage: 0, item: 0, state: {},
     completed: [], attempts: [], visits: [], recall: false, recordFailures: 0, finished: false };
   question();
 }
@@ -1072,6 +1159,7 @@ function persistSettings() {
 }
 
 main.addEventListener("click", event => {
+  unlockEffects();
   const control = event.target.closest("button[data-action]");
   if (!control) return;
   switch (control.dataset.action) {
@@ -1086,7 +1174,8 @@ main.addEventListener("click", event => {
       main.querySelector(`[data-action="choose-stage"][data-index="${Number(confirm.dataset.index)}"]`)?.focus();
       break;
     }
-    case "preview-voice": previewVoice(); break;
+    case "preview-voice": stopEffects(); previewVoice(); break;
+    case "preview-effect": stopAudio(); playEffect(control.dataset.effect, {...draft.effects, [control.dataset.effect]: true}); break;
     case "pause-training": leaveTraining(); break;
     case "keep-training": main.querySelector("#pause-training").close(); break;
     case "save-exit":
@@ -1208,6 +1297,12 @@ main.addEventListener("input", event => {
     row.querySelector("[data-level-label]").textContent = byId[training.id].levels[training.level];
     row.querySelector("[data-count-label]").textContent = training.count;
     document.querySelector("#total").textContent = totals(draft.plan.map(prepareStage));
+  } else if (field.name === "arithmeticFormat") {
+    draft.arithmeticFormat = field.value;
+  } else if (field.name.startsWith("effect-")) {
+    const key = field.name.slice(7);
+    draft.effects[key] = key === "volume" ? Number(field.value) : field.checked;
+    if (key === "volume") document.querySelector("#effect-volume").textContent = field.value + "%";
   } else if (field.name === "textSize") {
     draft.textSize = field.value;
   } else {
@@ -1223,6 +1318,7 @@ main.addEventListener("invalid", event => {
 
 main.addEventListener("submit", event => {
   event.preventDefault();
+  unlockEffects();
   const form = event.target;
   if (form.id === "settings") {
     persistSettings();
@@ -1251,6 +1347,7 @@ window.addEventListener("pagehide", () => {
   if (session) session.since = null;
   stopTimer();
   stopAudio();
+  stopEffects();
 });
 document.addEventListener("visibilitychange", () => {
   if (!session || session.finished) return;

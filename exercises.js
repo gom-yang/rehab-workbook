@@ -89,8 +89,12 @@ function sudokuBoards(level) {
   });
 }
 
-const sudokuLevels = [0, 1, 2, 3, 4].map(sudokuBoards);
-sudokuLevels[0][0] = exercises.find(({ id }) => id === "sudoku").items[0];
+const legacySudokuLevels = [0, 1, 2, 3, 4].map(sudokuBoards);
+legacySudokuLevels[0][0] = exercises.find(({ id }) => id === "sudoku").items[0];
+
+const sudokuLevels = sudokuBankData.map((rows, level) => rows.map(([clues, solution], index) => ({
+  id: `sudoku-${level}-${index + 1}`, clues: Array.from(clues, Number), solution: Array.from(solution, Number)
+})));
 
 for (const exercise of exercises) {
   const { id, items } = exercise;
@@ -99,7 +103,7 @@ for (const exercise of exercises) {
   exercise.levels = { words: ["초급", "한 음절", "두 음절", "세 음절", "긴 단어"],
     phrases: ["기초", "명사 + 명사", "꾸며주는 말 + 명사", "명사 + 동사"],
     complete: ["마지막 글자", "첫 글자", "중간 글자", "두 글자"],
-    sudoku: ["4×4", "6×6", "9×9 초급", "9×9 중급", "9×9 고급"],
+    sudoku: ["4×4", "6×6", "9×9 초급", "9×9 중급", "9×9 고급", "9×9 최상급"],
     math: ["두 자리", "한 자리", "세 자리", "혼합", "기존 문제"],
     memory: ["그림 4개", "그림 2개", "그림 3개", "그림 6개", "그림 1개"]
   }[id];
